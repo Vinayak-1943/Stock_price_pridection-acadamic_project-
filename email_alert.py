@@ -29,18 +29,56 @@ def _load_dotenv(path=".env"):
 _load_dotenv()
 
 
+def _search_mapping_for_secret(mapping, target_upper: str):
+    """Find a secret key case-insensitively at top level or one nested TOML section deep."""
+    try:
+        for k, v in mapping.items():
+            if str(k).strip().upper() == target_upper and not hasattr(v, "items"):
+                val = str(v).strip()
+                if val:
+                    return val
+        for _, v in mapping.items():
+            if hasattr(v, "items"):
+                found = _search_mapping_for_secret(v, target_upper)
+                if found:
+                    return found
+    except Exception:
+        pass
+    return ""
+
+
 def _get_secret(key: str, default: str = "") -> str:
-    """Read from environment / .env first, then Streamlit Cloud st.secrets."""
+    """Read dynamically from environment / .env first, then Streamlit Cloud st.secrets."""
     val = os.getenv(key)
-    if val is not None and val != "":
-        return val
+    if val is not None and val.strip() != "":
+        return val.strip()
     try:
         import streamlit as st
-        if key in st.secrets:
-            return str(st.secrets[key])
+        found = _search_mapping_for_secret(st.secrets, key.strip().upper())
+        if found:
+            return found
     except Exception:
         pass
     return default
+
+
+def _list_secret_keys():
+    """Return ONLY secret key names (never values) for safe troubleshooting."""
+    keys = []
+    for env_k in ("EMAIL_WEBHOOK_URL", "BREVO_API_KEY", "RESEND_API_KEY", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"):
+        if os.getenv(env_k):
+            keys.append(f"env:{env_k}")
+    try:
+        import streamlit as st
+        for k, v in st.secrets.items():
+            if hasattr(v, "items"):
+                for sub_k in v.keys():
+                    keys.append(f"secrets:{k}.{sub_k}")
+            else:
+                keys.append(f"secrets:{k}")
+    except Exception:
+        pass
+    return keys
 
 
 SMTP_PRESETS = {
@@ -293,39 +331,65 @@ def send_local_alert(subject: str, message: str):
 
 
 def get_email_backend_status():
-    """Return (is_configured, provider_label) from server-side .env / env vars."""
-    if EMAIL_WEBHOOK_URL:
+    """Return (is_configured, provider_label) dynamically from env / .env / st.secrets."""
+    if _get_secret("EMAIL_WEBHOOK_URL"):
         return True, "Google Apps Script"
-    if BREVO_API_KEY:
+    if _get_secret("BREVO_API_KEY"):
         return True, "Brevo API"
-    if RESEND_API_KEY:
+    if _get_secret("RESEND_API_KEY"):
         return True, "Resend API"
-    if SMTP_CONFIGURED_VIA_ENV:
-        return True, f"SMTP ({SMTP_HOST})"
+    smtp_host = _get_secret("SMTP_HOST")
+    smtp_user = _get_secret("SMTP_USERNAME")
+    smtp_pass = _get_secret("SMTP_PASSWORD")
+    if smtp_host and smtp_user and smtp_pass:
+        return True, f"SMTP ({smtp_host})"
     return False, "Not configured"
 
 
 def send_auto_email(to_email: str, subject: str, message: str):
     """
-    Send real email to any user using the single server-side provider set in .env.
-    Individual users never enter SMTP passwords, API keys, or webhook URLs.
+    Send real email to any user using the single server-side provider set in .env or st.secrets.
+    Evaluated dynamically on every call so Streamlit Cloud secret updates take effect immediately.
     """
     to_email = (to_email or "").strip()
     if not to_email:
         return False, {"error": "Recipient email is required."}
 
-    if EMAIL_WEBHOOK_URL:
-        return send_apps_script_email(EMAIL_WEBHOOK_URL, to_email, subject, message)
-    if BREVO_API_KEY:
-        return send_brevo_api_email(BREVO_API_KEY, SENDER_EMAIL, to_email, subject, message)
-    if RESEND_API_KEY:
-        return send_resend_api_email(RESEND_API_KEY, "onboarding@resend.dev", to_email, subject, message)
-    if SMTP_CONFIGURED_VIA_ENV:
-        return send_email_alert(to_email, subject, message)
+    webhook_url = _get_secret("EMAIL_WEBHOOK_URL")
+    if webhook_url:
+        return send_apps_script_email(webhook_url, to_email, subject, message)
+
+    brevo_key = _get_secret("BREVO_API_KEY")
+    if brevo_key:
+        sender = _get_secret("SENDER_EMAIL")
+        return send_brevo_api_email(brevo_key, sender, to_email, subject, message)
+
+    resend_key = _get_secret("RESEND_API_KEY")
+    if resend_key:
+        sender = _get_secret("SENDER_EMAIL", "onboarding@resend.dev")
+        return send_resend_api_email(resend_key, sender, to_email, subject, message)
+
+    smtp_host = _get_secret("SMTP_HOST")
+    smtp_user = _get_secret("SMTP_USERNAME")
+    smtp_pass = _get_secret("SMTP_PASSWORD")
+    if smtp_host and smtp_user and smtp_pass:
+        return send_email_alert(
+            to_email,
+            subject,
+            message,
+            smtp_config={
+                "host": smtp_host,
+                "port": int(_get_secret("SMTP_PORT", "587") or 587),
+                "username": smtp_user,
+                "password": smtp_pass,
+                "sender_email": _get_secret("SENDER_EMAIL", smtp_user),
+            },
+        )
 
     resp = {
         "error": "Email sending is not configured on the server yet.",
-        "owner_setup": "Add EMAIL_WEBHOOK_URL or BREVO_API_KEY once in .env (copy .env.example to .env) and restart.",
+        "owner_setup": "Add EMAIL_WEBHOOK_URL in Streamlit Cloud Secrets (Manage app -> Settings -> Secrets) or .env.",
+        "detected_secret_keys": _list_secret_keys(),
     }
     log_alert("email_auto", to_email, subject, message, False, resp)
     return False, resp
