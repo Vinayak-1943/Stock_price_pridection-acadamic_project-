@@ -1,0 +1,20 @@
+# Secrets & environment variables
+.env
+.streamlit/secrets.toml
+
+# Local user data & logs (do not commit to GitHub)
+users.json
+alert_config.json
+alert_logs.json
+sms_logs.json
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Unrelated / heavy local assets
+*.pptx
+basic/
+practice/
