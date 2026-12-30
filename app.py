@@ -2,7 +2,7 @@
 import html
 import streamlit as st
 from auth import register_user, login_user, get_current_user, logout_user
-from utils import fetch_stock_data
+from utils import fetch_stock_data, fetch_current_price
 from model import train_and_predict
 from news import fetch_news_and_sentiment
 from email_alert import (
@@ -561,7 +561,7 @@ if st.session_state.auth_user:
                 st.json(response)
 
             # Save alert settings in session
-            st.session_state.alert_ticker = ticker
+            st.session_state.alert_ticker = ticker.strip().upper()
             st.session_state.alert_target = target_price
             st.session_state.alert_channel = channel
             st.session_state.alert_target_cfg = alert_target_cfg
@@ -576,34 +576,36 @@ if st.session_state.auth_user:
         if "alert_ticker" not in st.session_state:
             st.error("No price alert set yet.")
         else:
-            # Fetch current price
-            stock = yf.Ticker(st.session_state.alert_ticker)
-            info = stock.history(period="1d")
+            alert_sym = st.session_state.alert_ticker.strip().upper()
+            current_price, currency, price_err = fetch_current_price(alert_sym)
 
-            if info.empty:
-                st.error("Unable to fetch current stock price.")
+            if current_price is None:
+                st.error(
+                    f"Unable to fetch current price for **{alert_sym}** ({price_err}). "
+                    "Tip: verify the ticker symbol (for NSE Indian stocks add `.NS`, e.g. `INFY.NS` or `RELIANCE.NS`)."
+                )
             else:
-                current_price = float(info["Close"].iloc[-1])
-                st.write(f"Current Price: ₹{current_price:.2f}")
+                curr_prefix = "₹" if currency == "INR" else ("$" if currency == "USD" else (f"{currency} " if currency else ""))
+                st.write(f"Current Price ({alert_sym}): **{curr_prefix}{current_price:.2f}**")
 
                 if current_price >= st.session_state.alert_target:
                     alert_msg = (
                         f"PRICE ALERT!\n"
-                        f"{st.session_state.alert_ticker.upper()} reached ₹{current_price:.2f}\n"
-                        f"Target Price: ₹{st.session_state.alert_target:.2f}"
+                        f"{alert_sym} reached {curr_prefix}{current_price:.2f}\n"
+                        f"Target Price: {curr_prefix}{st.session_state.alert_target:.2f}"
                     )
                     saved_channel = st.session_state.get("alert_channel", channel)
                     saved_cfg = st.session_state.get("alert_target_cfg", alert_target_cfg)
                     success, response = _dispatch_alert(
                         saved_channel,
                         saved_cfg,
-                        f"PRICE ALERT - {st.session_state.alert_ticker.upper()}",
+                        f"PRICE ALERT - {alert_sym}",
                         alert_msg,
                     )
 
                     if success:
                         st.toast(
-                            f"{st.session_state.alert_ticker.upper()} hit ₹{current_price:.2f}!",
+                            f"{alert_sym} hit {curr_prefix}{current_price:.2f}!",
                             icon="🚨",
                         )
                         st.success(f"Price Target HIT! Alert sent via {saved_channel}.")
@@ -611,7 +613,9 @@ if st.session_state.auth_user:
                         st.error(f"Failed to send price alert via {saved_channel}.")
                         st.json(response)
                 else:
-                    st.info("Target not reached yet.")
+                    st.info(
+                        f"Target not reached yet ({curr_prefix}{current_price:.2f} < {curr_prefix}{st.session_state.alert_target:.2f})."
+                    )
 
     with st.expander("Recent Alert Logs"):
         logs = load_alert_logs()
